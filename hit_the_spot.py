@@ -17,15 +17,6 @@ LOOP_DT = 0.05     # s
 TIMEOUT = 15.0     # s per goal
 ODOM_RETRIES = 20  # attempts to get a valid odometry reading at startup
 PAUSE_SECS = 1.0   # pause after reaching each goal
-
-# Goals to visit: (x, y, theta). Replace with the goals given by course staff.
-GOALS = [
-    (1.0, 0.0, 0.0),
-    (1.0, 1.0, np.pi / 2),
-    (0.0, 0.0, 0.0),
-]
-
-
 def wrap_angle(angle):
     """Wrap an angle to [-pi, pi]."""
     return np.arctan2(np.sin(angle), np.cos(angle))
@@ -116,20 +107,40 @@ def drive_to_pose(goal_x, goal_y, goal_theta, robot, timeout=TIMEOUT):
         time.sleep(LOOP_DT)
 
 
+def prompt_goal():
+    """Ask the user for a goal pose. Returns (x, y, theta), or None if the
+    user presses Enter at the x prompt (meaning: no more goals)."""
+    while True:
+        raw = input("Goal x (m) [Enter to finish]: ").strip()
+        if raw == "":
+            return None
+        try:
+            gx = float(raw)
+            gy = float(input("Goal y (m): "))
+            gth = float(input("Goal theta (rad): "))
+            return gx, gy, gth
+        except ValueError:
+            print("Please enter numbers only.")
+
+
 def main():
     robot = MBot()
     try:
-        # Reset the robot odometry to zero at the beginning of the run, then
-        # make sure odometry is actually coming through before driving.
-        robot.reset_odometry()
-        wait_for_odometry(robot)
+        goal = prompt_goal()
+        if goal is not None:
+            # Reset odometry once the first goal is entered, so the odometry
+            # frame is the pose the robot starts moving from.
+            robot.reset_odometry()
+            wait_for_odometry(robot)
 
-        for gx, gy, gth in GOALS:
+        while goal is not None:
+            gx, gy, gth = goal
             print(f"Driving to goal: x={gx:.2f}, y={gy:.2f}, theta={gth:.2f}")
             pose = drive_to_pose(gx, gy, gth, robot)
             print(f"  Done. Pose: x={pose[0]:.3f}, y={pose[1]:.3f}, "
                   f"theta={pose[2]:.3f}")
             time.sleep(PAUSE_SECS)
+            goal = prompt_goal()
     except KeyboardInterrupt:
         pass
     finally:

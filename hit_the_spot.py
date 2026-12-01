@@ -1,3 +1,4 @@
+
 import time
 import numpy as np
 from mbot_bridge.api import MBot
@@ -41,6 +42,21 @@ def wait_for_odometry(robot, retries=ODOM_RETRIES):
         except RuntimeError:
             time.sleep(0.1)
     return read_pose(robot)  # raises with a clear message
+
+
+def wait_for_reset(robot, timeout=3.0, tol=0.05):
+    """After reset_odometry(), the old pose can still be reported for a moment.
+    Wait until odometry reads near zero before driving."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            x, y, _ = read_pose(robot)
+            if abs(x) < tol and abs(y) < tol:
+                return
+        except RuntimeError:
+            pass
+        time.sleep(0.05)
+    print("Warning: odometry did not read zero after reset; check the pose printed.")
 
 
 def slew(current, target, max_delta):
@@ -132,6 +148,7 @@ def main():
             # frame is the pose the robot starts moving from.
             robot.reset_odometry()
             wait_for_odometry(robot)
+            wait_for_reset(robot)
 
         while goal is not None:
             gx, gy, gth = goal

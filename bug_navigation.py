@@ -45,7 +45,11 @@ def read_pose(robot):
 
 def read_scan(robot):
     """Return the lidar scan as (ranges, thetas) arrays, or raise if empty."""
-    ranges, thetas = robot.read_lidar()
+    scan = robot.read_lidar()
+    # With no data the bridge can return an empty result that can't be unpacked.
+    if scan is None or len(scan) != 2:
+        raise RuntimeError("No lidar data from MBot bridge.")
+    ranges, thetas = scan
     if ranges is None or thetas is None or len(ranges) == 0 or len(ranges) != len(thetas):
         raise RuntimeError("No lidar data from MBot bridge.")
     return np.asarray(ranges, dtype=float), np.asarray(thetas, dtype=float)
@@ -62,6 +66,21 @@ def wait_for_sensors(robot, retries=ODOM_RETRIES):
             time.sleep(0.1)
     read_pose(robot)   # raise with a clear message
     read_scan(robot)
+
+
+def wait_for_reset(robot, timeout=3.0, tol=0.05):
+    """After reset_odometry(), the old pose can still be reported for a moment.
+    Wait until odometry reads near zero before driving."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            x, y, _ = read_pose(robot)
+            if abs(x) < tol and abs(y) < tol:
+                return
+        except RuntimeError:
+            pass
+        time.sleep(0.05)
+    print("Warning: odometry did not read zero after reset; check the pose printed.")
 
 
 def find_min_ray_in_slice(ranges, thetas, target_angle, slice_size):
@@ -132,10 +151,12 @@ def main():
     state = GO_TO_GOAL
     prev_state = None
     hit_dist = None  # distance to goal when we last hit an obstacle
+    warned = False   # whether the 'waiting for sensors' message was printed
 
     try:
         robot.reset_odometry()
         wait_for_sensors(robot)
+        wait_for_reset(robot)
         t0 = time.time()
 
         while state != DONE:
@@ -143,11 +164,20 @@ def main():
                 print(f"Timeout after {TIMEOUT:.0f}s; goal not reached.")
                 break
 
-            pose = read_pose(robot)                # (x, y, theta)
-            ranges, thetas = read_scan(robot)
+            try:
+                pose = read_pose(robot)            # (x, y, theta)
+                ranges, thetas = read_scan(robot)
+            except RuntimeError as e:
+                if not warned:
+                    print(f"Waiting for sensor data: {e}")
+                    warned = True
+                robot.stop()   # don't keep driving on a stale command
+                time.sleep(LOOP_DT)
+                continue
+            warned = False
             dist, goal_angle = goal_geometry(pose, goal)
             blocked = path_blocked(ranges, thetas, goal_angle, dist)
-            wall_cmd = None
+            wall_cmd = follow_wall_cmd(ranges, thetas)  # None if no wall visible
 
             # ---------- State transitions ----------
             if state == GO_TO_GOAL:
@@ -157,7 +187,6 @@ def main():
                     hit_dist = dist
                     state = FOLLOW_WALL
             elif state == FOLLOW_WALL:
-                wall_cmd = follow_wall_cmd(ranges, thetas)
                 if dist < POS_TOL:
                     state = ALIGN
                 # Leave when the way is clear AND we're closer than at the hit
@@ -180,14 +209,14 @@ def main():
                 speed = min(MAX_V, KP_LIN * dist)
                 vx, vy = speed * np.cos(goal_angle), speed * np.sin(goal_angle)
             elif state == FOLLOW_WALL:
-                vx, vy = wall_cmd
+                vx, vy = wall_cmd if wall_cmd is not None else (0.0, 0.0)
             elif state == ALIGN:
                 dtheta = wrap_angle(goal_theta - pose[2])
                 wz = float(np.clip(KP_ANG * dtheta, -MAX_W, MAX_W))
                 if abs(wz) < MIN_W:
                     wz = float(np.sign(dtheta)) * MIN_W
 
-            robot.drive(vx, vy, wz)
+            robot.drive(float(vx), float(vy), float(wz))
             time.sleep(LOOP_DT)
     except KeyboardInterrupt:
         pass
